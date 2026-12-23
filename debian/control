@@ -5,8 +5,8 @@ Maintainer: StackStorm Engineering <opsadmin@stackstorm.com>
 Build-Depends: debhelper (>= 9)
 Standards-Version: 3.9.5
 Homepage: https://stackstorm.com/
-Vcs-Git: git://github.com/stackstorm/st2web.git
-Vcs-Browser: https://github.com/stackstorm/st2web
+Vcs-Git: https://github.com/stackstorm-3/st2web.git
+Vcs-Browser: https://github.com/stackstorm-3/st2web
 
 Package: st2web
 Architecture: any

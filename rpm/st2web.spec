@@ -1,6 +1,6 @@
 %define pkg_version %(node -e "console.log(require('./package.json').st2_version);")
 %define version %(echo "${PKG_VERSION:-%{pkg_version}}")
-%define release %(echo "${PKG_RELEASE:-1}")
+%define release %(echo "${PKG_RELEASE:-1.st3}")
 #define epoch %(_epoch=`echo %{version} | grep -q dev || echo 1`; echo "${_epoch:-0}")
 
 Name:           st2web
@@ -8,14 +8,16 @@ Version:        %{version}
 %if 0%{?epoch}
 Epoch: %{epoch}
 %endif
-Release:        %{release}
+Release:        %{release}%{?dist}
 Summary:        St2Web - StackStorm Web UI
 
 License:        Apache 2.0
-URL:            https://github.com/stackstorm/st2web
+URL:            https://github.com/stackstorm-3/st2web
 Source0:        st2web
 
 Prefix:         /opt/stackstorm/static/webui
+
+%global debug_package %{nil}
 
 %define _builddir %(pwd)
 %define _rpmdir %(pwd)/..
@@ -41,4 +43,6 @@ Prefix:         /opt/stackstorm/static/webui
   rm -rf %{buildroot}
 
 %files
-  /*
+  %dir /opt/stackstorm
+  %dir /opt/stackstorm/static
+  /opt/stackstorm/static/webui

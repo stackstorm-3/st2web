@@ -1,0 +1,197 @@
+name: Build Packages
+
+on:
+  push:
+    branches:
+      - master
+      - 'v[0-9]+.[0-9]+'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  pull_request:
+    branches:
+      - master
+      - 'v[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: 'Target distribution (all, el10, el9, jammy, noble)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - el10
+          - el9
+          - jammy
+          - noble
+      pkg_release:
+        description: 'Package release/revision number (PKG_RELEASE)'
+        required: false
+        default: '1.st3'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Lint, Unit Tests & Build
+    runs-on: ubuntu-24.04
+    env:
+      CIRCLE_BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.8.1'
+
+      - name: Install global build tools and dependencies
+        run: |
+          npm install --global lerna@6.0.0 yarn
+          make lerna
+
+      - name: Run linter
+        run: npx gulp lint
+
+      - name: Run unit tests
+        run: npm run test-unit
+
+      - name: Run production build
+        run: |
+          npm run build
+          test -f build/index.html
+          test -f build/package.meta
+          cat build/package.meta
+
+  build-packages:
+    name: 'Build & Test Package (${{ matrix.distro }})'
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ${{ (github.event_name == 'workflow_dispatch' && inputs.distro != 'all') && fromJson(format('["{0}"]', inputs.distro)) || fromJson('["el10", "el9", "jammy", "noble"]') }}
+    env:
+      DISTRO: ${{ matrix.distro }}
+      PKG_RELEASE: ${{ inputs.pkg_release || '1.st3' }}
+      CIRCLE_BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify ${{ matrix.distro }} package
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/packages/${DISTRO}"
+
+          case "${DISTRO}" in
+            el10)
+              IMAGE="rockylinux/rockylinux:10"
+              PKG_TYPE="rpm"
+              ;;
+            el9)
+              IMAGE="rockylinux:9"
+              PKG_TYPE="rpm"
+              ;;
+            jammy)
+              IMAGE="ubuntu:jammy"
+              PKG_TYPE="deb"
+              ;;
+            noble)
+              IMAGE="ubuntu:noble"
+              PKG_TYPE="deb"
+              ;;
+            *)
+              echo "Unsupported distro: ${DISTRO}"
+              exit 1
+              ;;
+          esac
+
+          if [[ "${PKG_TYPE}" == "rpm" ]]; then
+            docker run --rm \
+              -v "${GITHUB_WORKSPACE}:/src/st2web:ro" \
+              -v "${GITHUB_WORKSPACE}/packages/${DISTRO}:/out" \
+              -e PKG_RELEASE="${PKG_RELEASE}" \
+              -e CIRCLE_BUILD_URL="${CIRCLE_BUILD_URL}" \
+              "${IMAGE}" \
+              bash -euo pipefail -c '
+                dnf install -y --allowerasing rpm-build make git tar xz curl ca-certificates
+                curl -fsSL https://nodejs.org/dist/v20.8.1/node-v20.8.1-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+                node -v
+                npm install -g yarn lerna@6.0.0
+                mkdir -p /tmp/build
+                cp -a /src/st2web /tmp/build/st2web
+                cd /tmp/build/st2web
+                git config --global --add safe.directory /tmp/build/st2web
+                make rpm
+                cp -v /tmp/build/st2web-*.rpm /out/
+                dnf install -y /out/st2web-*.rpm
+                test -f /opt/stackstorm/static/webui/index.html
+                test -f /opt/stackstorm/static/webui/package.meta
+                cat /opt/stackstorm/static/webui/package.meta
+              '
+          else
+            docker run --rm \
+              -v "${GITHUB_WORKSPACE}:/src/st2web:ro" \
+              -v "${GITHUB_WORKSPACE}/packages/${DISTRO}:/out" \
+              -e PKG_RELEASE="${PKG_RELEASE}~${DISTRO}" \
+              -e CIRCLE_BUILD_URL="${CIRCLE_BUILD_URL}" \
+              -e DEBIAN_FRONTEND=noninteractive \
+              "${IMAGE}" \
+              bash -euo pipefail -c '
+                apt-get update
+                apt-get install -y devscripts debhelper dpkg-dev make git curl xz-utils ca-certificates
+                curl -fsSL https://nodejs.org/dist/v20.8.1/node-v20.8.1-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+                node -v
+                npm install -g yarn lerna@6.0.0
+                mkdir -p /tmp/build
+                cp -a /src/st2web /tmp/build/st2web
+                cd /tmp/build/st2web
+                git config --global --add safe.directory /tmp/build/st2web
+                make deb
+                cp -v /tmp/build/st2web_*.deb /tmp/build/st2web_*.changes /out/
+                apt-get install -y /out/st2web_*.deb
+                test -f /opt/stackstorm/static/webui/index.html
+                test -f /opt/stackstorm/static/webui/package.meta
+                cat /opt/stackstorm/static/webui/package.meta
+              '
+          fi
+
+          ls -lh "${GITHUB_WORKSPACE}/packages/${DISTRO}"
+
+      - name: Upload built packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: st2web-packages-${{ matrix.distro }}
+          path: |
+            packages/${{ matrix.distro }}/*.rpm
+            packages/${{ matrix.distro }}/*.deb
+            packages/${{ matrix.distro }}/*.changes
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: st2web-packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.rpm
+            dist/*.deb

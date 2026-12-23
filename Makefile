@@ -1,5 +1,5 @@
 COMPONENT := $(notdir $(CURDIR))
-PKG_RELEASE ?= 1
+PKG_RELEASE ?= 1.st3
 PKG_VERSION ?= $(shell node -e "console.log(require('./package.json').st2_version)")
 PREFIX ?= /opt/stackstorm/static/webui
 CHANGELOG_COMMENT ?= "automated build, version: $(PKG_VERSION)"
